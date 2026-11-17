@@ -51,6 +51,7 @@
         plan-test-secrets = {
           wantedBy = ["multi-user.target"];
           serviceConfig.Type = "oneshot";
+          serviceConfig.RemainAfterExit = true;
           script = ''
             umask 077
             echo alpha-test-secret > /run/plan-alpha.key
@@ -67,8 +68,8 @@
         "plan-beta-check"
         "plan-alpha-refresh"
       ] (_: {
-        after = ["postgresql.service" "plan-test-secrets.service"];
-        requires = ["postgresql.service" "plan-test-secrets.service"];
+        after = ["postgresql-setup.service" "plan-test-secrets.service"];
+        requires = ["postgresql-setup.service" "plan-test-secrets.service"];
       });
     services.nginx = {
       enable = true;
@@ -90,9 +91,11 @@
   testScript = ''
     start_all()
     machine.wait_for_unit("postgresql.service")
+    machine.wait_for_unit("postgresql-setup.service")
     machine.wait_for_unit("plan-alpha.service")
     machine.wait_for_unit("plan-beta.service")
     machine.wait_for_unit("nginx.service")
+    machine.succeed("systemctl is-active plan-test-secrets.service")
     machine.fail("systemctl cat plan-unused.service")
     for name in ("alpha", "beta"):
         machine.wait_until_succeeds(f"test -S /run/plan-{name}/uwsgi.sock", timeout=60)
