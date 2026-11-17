@@ -6,15 +6,15 @@ import time
 import zoneinfo
 
 import pytest
+
 from django.core.cache import caches
 from django.utils import timezone
 
 from plan.common.models import Course, Room, Semester
-from plan.common.snapshot import semester_freshness_cache_key
+from plan.common.snapshot import bump_semester_freshness, semester_freshness_cache_key
 from plan.scrape.base import CourseScraper, LectureScraper, Scraper
 from plan.scrape.management.commands.scrape import Command
 from plan.scrape.ntnu.web import Courses, Lectures
-
 
 pytestmark = pytest.mark.django_db
 
@@ -97,7 +97,7 @@ def test_bump_semester_freshness_invalidates_cache_after_commit(
     caches["default"].set(key, "stale", timeout=60)
 
     with django_capture_on_commit_callbacks(execute=False) as callbacks:
-        Command().bump_semester_freshness(semester)
+        bump_semester_freshness(semester)
         assert caches["default"].get(key) == "stale"
 
     assert len(callbacks) == 1
