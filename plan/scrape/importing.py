@@ -14,24 +14,87 @@ from collections import Counter
 
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 from django.utils.module_loading import import_string
 
 from plan.common.models import Course, Semester
 from plan.common.snapshot import bump_semester_freshness
-from plan.scrape import base, records, snapshot, utils
+from plan.scrape import base, capture, records, snapshot, utils
+from plan.scrape.models import SnapshotImportRun
 
 
 class SnapshotImportError(ValueError):
     pass
 
 
+def load_for_import(path, *, dry_run=False):
+    try:
+        return capture.load_snapshot(path)
+    except snapshot.SnapshotValidationError as error:
+        if not dry_run and error.manifest is not None:
+            _audit_run(
+                error.manifest,
+                "",
+                status=SnapshotImportRun.Status.FAILED,
+                error=f"verification: {error}",
+                finished_at=timezone.now(),
+            )
+        raise
+
+
 def import_snapshot(
     artifact: snapshot.Snapshot, *, create=False, dry_run=False, max_delete_percent=10
+):
+    manifest = artifact.manifest
+    content_hash = artifact.content_digest
+    run = None if dry_run else _audit_run(manifest, content_hash)
+    stage = "decoding"
+    try:
+        decoded = _decode_snapshot(artifact)
+        stage = "reconciliation"
+        return _import_snapshot(
+            manifest,
+            decoded,
+            create=create,
+            dry_run=dry_run,
+            max_delete_percent=max_delete_percent,
+            run=run,
+            content_hash=content_hash,
+        )
+    except Exception as error:
+        if run is not None:
+            SnapshotImportRun.objects.filter(pk=run.pk).update(
+                status=SnapshotImportRun.Status.FAILED,
+                error=f"{stage}: {error}",
+                finished_at=timezone.now(),
+            )
+
+        raise
+
+
+def _audit_run(
+    manifest, content_hash, *, status=SnapshotImportRun.Status.RUNNING, **outcome
+):
+    return SnapshotImportRun.objects.create(
+        snapshot_id=manifest.snapshot_id,
+        content_sha256=content_hash,
+        source_name=manifest.source.name,
+        source_format_version=manifest.source.format_version,
+        year=manifest.semester.year,
+        type=manifest.semester.type,
+        schema_version=manifest.schema_version,
+        captured_at=manifest.started_at,
+        status=status,
+        **outcome,
+    )
+
+
+def _import_snapshot(
+    manifest, decoded, *, create, dry_run, max_delete_percent, run, content_hash
 ):
     if not math.isfinite(max_delete_percent) or not 0 <= max_delete_percent <= 100:
         raise SnapshotImportError("max-delete-percent must be between 0 and 100")
 
-    decoded = _decode_snapshot(artifact)
     data = decoded.model_dump(mode="json")
     sections = {
         name: {"status": "complete", "records": data[name]}
@@ -49,6 +112,27 @@ def import_snapshot(
             raise SnapshotImportError(
                 "semester does not exist; pass --create"
             ) from error
+
+        previous = SnapshotImportRun.objects.filter(
+            **semester_data, status=SnapshotImportRun.Status.SUCCEEDED
+        )
+        latest = previous.order_by("-captured_at").first()
+        if latest is not None and manifest.started_at < latest.captured_at:
+            raise SnapshotImportError(
+                "snapshot is older than the latest successful import"
+            )
+
+        if (
+            SnapshotImportRun.objects.filter(
+                snapshot_id=manifest.snapshot_id,
+                status=SnapshotImportRun.Status.SUCCEEDED,
+            )
+            .exclude(content_sha256=content_hash)
+            .exists()
+        ):
+            raise SnapshotImportError(
+                "snapshot ID was already imported with different content"
+            )
 
         importers = [_Courses(semester, sections["courses"], max_delete_percent)]
         changed = importers[0].run()
@@ -117,6 +201,13 @@ def import_snapshot(
                 course.model_dump() for course in decoded.unavailable_lecture_courses
             ],
         )
+
+        if run is not None:
+            SnapshotImportRun.objects.filter(pk=run.pk).update(
+                status=SnapshotImportRun.Status.SUCCEEDED,
+                diff=stats,
+                finished_at=timezone.now(),
+            )
 
         return stats
 
