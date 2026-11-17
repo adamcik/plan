@@ -1,10 +1,12 @@
 # This file is part of the plan timetable generator, see LICENSE for details.
 
 import logging
-from datetime import timedelta
 from dataclasses import dataclass
+from datetime import timedelta
+
 from django.conf import settings
 from django.core.cache import caches
+from django.db import transaction
 from django.db.models import DateTimeField, ExpressionWrapper, F, Value
 from django.db.models.aggregates import Max
 from django.db.models.functions import Coalesce, Greatest, Now
@@ -12,6 +14,8 @@ from django.db.models.functions import Coalesce, Greatest, Now
 from plan.common.cache import MultiCache
 from plan.common.models import (
     Schedule as ScheduleModel,
+)
+from plan.common.models import (
     Semester,
     Student,
     Subscription,
@@ -74,6 +78,14 @@ def delete_schedule_snapshot_cache(semester: Semester, student_slug: str) -> Non
 
 def delete_semester_freshness_cache(semester: Semester) -> None:
     caches["default"].delete(semester_freshness_cache_key(semester))
+
+
+def bump_semester_freshness(semester: Semester) -> None:
+    Semester.objects.filter(id=semester.id).update(
+        version=F("version") + 1,
+        last_modified=next_http_last_modified("last_modified"),
+    )
+    transaction.on_commit(lambda: delete_semester_freshness_cache(semester))
 
 
 def next_http_last_modified(field: str):
