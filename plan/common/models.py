@@ -438,7 +438,7 @@ class Lecturer(models.Model):
 
 
 class Lecture(models.Model):
-    DAYS = [(i, dates.WEEKDAYS[i]) for i in range(5)]
+    DAYS = [(i, dates.WEEKDAYS[i]) for i in range(7)]
 
     id = models.AutoField(primary_key=True)
     course = models.ForeignKey(Course, on_delete=models.CASCADE)
