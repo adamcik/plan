@@ -81,10 +81,12 @@
           Opt-in recurring full-semester captures, keyed by a short job name.
           Artifacts remain in the instance's private state directory under
           snapshots/JOB. Import requires automaticImport; no retention deletion is performed. Remove
-          jobs for past semesters; enabling a job activates its timer.
+          jobs for past semesters. Jobs remain manual-only until their enable
+          option is set; declaring a semester does not activate its timer.
         '';
         type = types.attrsOf (types.submodule {
           options = {
+            enable = lib.mkEnableOption "this snapshot job's recurring timer (the capture service remains available for manual runs)";
             year = mkOption {
               type = types.ints.between 1900 9999;
               description = "Academic semester year.";
@@ -311,7 +313,7 @@ in {
               RandomizedDelaySec = "15m";
             };
           })
-        instance.snapshots) {}
+        (lib.filterAttrs (_: snapshot: snapshot.enable) instance.snapshots)) {}
       instances;
   };
 }
