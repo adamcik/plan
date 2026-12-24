@@ -1,4 +1,9 @@
-"""NTNU request identities and discovery shared by acquisition and offline replay."""
+"""NTNU request identities shared by acquisition and offline replay.
+
+Every field contributes to the lookup key, including HTTP parameters. When
+changing those keys, retain the old builders for replay and give the new
+acquisition plan a distinct source format version.
+"""
 
 import lxml.html
 

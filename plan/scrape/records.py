@@ -23,6 +23,10 @@ class CourseIdentity(_Model):
     code: _NonBlank
     version: _NonBlank | None
 
+    @property
+    def identity(self) -> tuple[str, str | None]:
+        return self.code, self.version
+
 
 class UnavailableLectures(CourseIdentity):
     """A course whose existing timetable must be retained, with a reported cause."""
@@ -110,13 +114,11 @@ class SemesterRecords(_Model):
         if not self.courses:
             raise ValueError("cannot import an empty complete course inventory")
 
-        identities = {(course.code, course.version) for course in self.courses}
+        identities = {course.identity for course in self.courses}
         if len(identities) != len(self.courses):
             raise ValueError("duplicate course identity")
 
-        unavailable = {
-            (course.code, course.version) for course in self.unavailable_lecture_courses
-        }
+        unavailable = {course.identity for course in self.unavailable_lecture_courses}
         if (
             len(unavailable) != len(self.unavailable_lecture_courses)
             or not unavailable <= identities
@@ -128,13 +130,10 @@ class SemesterRecords(_Model):
         for name in ("lectures", "examinations"):
             seen = set()
             for record in getattr(self, name):
-                if (record.course.code, record.course.version) not in identities:
+                if record.course.identity not in identities:
                     raise ValueError(f"unknown {name} course reference")
 
-                if (
-                    name == "lectures"
-                    and (record.course.code, record.course.version) in unavailable
-                ):
+                if name == "lectures" and record.course.identity in unavailable:
                     raise ValueError(
                         "unavailable courses cannot also contain lecture observations"
                     )

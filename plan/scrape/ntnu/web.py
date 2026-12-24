@@ -18,38 +18,40 @@ TZ = zoneinfo.ZoneInfo(settings.TIME_ZONE)
 
 
 class Courses(base.CourseScraper):
-    def source_courses(self):
-        return fetch_courses(self.semester)
-
     def scrape(self):
-        merged = {}
-        for course in self.source_courses():
-            code = course["courseCode"]
-            version = course["courseVersion"]
-            key = (code, version)
+        yield from merge_courses(fetch_courses(self.semester))
 
-            if key not in merged:
-                merged[key] = {
-                    "code": code,
-                    "name": course["courseName"],
-                    "version": version,
-                    "url": course["courseUrl"],
-                    "locations": set(),
-                }
-            elif (
-                merged[key]["name"] != course["courseName"]
-                or merged[key]["url"] != course["courseUrl"]
-            ):
-                logging.warning("Conflicting course metadata for %s-%s", code, version)
 
-            merged[key]["locations"].update(
-                loc.strip() for loc in course["location"].split(",") if loc.strip()
-            )
+def merge_courses(rows):
+    """Combine campus listings without merging distinct course versions."""
+    merged = {}
+    for course in rows:
+        code = course["courseCode"]
+        version = course["courseVersion"]
+        key = (code, version)
 
-        for key in sorted(merged):
-            row = merged[key]
-            row["locations"] = sorted(row["locations"])
-            yield row
+        if key not in merged:
+            merged[key] = {
+                "code": code,
+                "name": course["courseName"],
+                "version": version,
+                "url": course["courseUrl"],
+                "locations": set(),
+            }
+        elif (
+            merged[key]["name"] != course["courseName"]
+            or merged[key]["url"] != course["courseUrl"]
+        ):
+            logging.warning("Conflicting course metadata for %s-%s", code, version)
+
+        merged[key]["locations"].update(
+            loc.strip() for loc in course["location"].split(",") if loc.strip()
+        )
+
+    for key in sorted(merged, key=lambda pair: (pair[0], str(pair[1]))):
+        row = merged[key]
+        row["locations"] = sorted(row["locations"])
+        yield row
 
 
 class Exams(base.ExamScraper):
@@ -87,134 +89,140 @@ class Exams(base.ExamScraper):
 
 
 class Lectures(base.LectureScraper):
-    def fetch_course(self, course):
-        return fetch_course_lectures(self.semester, course)
-
     def scrape(self):
-        if self.semester.type == Semester.FALL:
-            ntnu_semeter = "%d_HØST" % self.semester.year
-        else:
-            ntnu_semeter = "%d_VÅR" % self.semester.year
-
         with progress(self.course_queryset(), unit="courses") as courses:
-            for c in courses:
-                course = self.fetch_course(c)
-                groupings = {}
-                for activity in course.get("schedules", []):
-                    self.source_data = {"course": c.code, "activity": activity}
-                    if activity["artermin"] != ntnu_semeter:
-                        continue
-
-                    start = datetime.datetime.fromtimestamp(
-                        activity["from"] / 1000, tz=TZ
-                    )
-                    end = datetime.datetime.fromtimestamp(activity["to"] / 1000, tz=TZ)
-                    lecture_type = activity.get("name", activity["acronym"]).strip()
-                    title = re.sub(r"^\d+(-\d*)?\s?", "", activity["title"]).strip()
-                    summary = activity["summary"].strip()
-                    stream = None
-
-                    groups = set(activity.get("studyProgramKeys", []))
-
-                    if not groups:
-                        groups = set(activity.get("disiplin", []))
-
-                    # TODO: migrate `mlreal` to `MLREAL`
-                    # TODO: match existing code without looking at case
-
-                    # Remove these if the are equal course code or type
-                    if not title or title == c.code or lecture_type == title:
-                        title = None
-                    if (
-                        not summary
-                        or summary == c.code
-                        or summary == lecture_type
-                        or summary == title
-                    ):
-                        summary = None
-
-                    rooms = set()
-                    for r in activity["rooms"]:
-                        room_code = r["id"]
-                        room_name = r["room"]
-                        room_url = r.get("url", "")
-
-                        if r["building"] == "Digital undervisning":
-                            stream_url = utils.clean_string(room_url)
-                            if utils.valid_url(stream_url) and stream is None:
-                                stream = stream_url
-                            elif utils.valid_url(stream_url) and stream_url != stream:
-                                logging.warning(
-                                    "Multiple stream links for %s; using %s",
-                                    c.code,
-                                    stream,
-                                )
-                            continue
-                        elif not room_url:
-                            # Fallback to searching if not known:
-                            room_url = (
-                                "https://use.mazemap.com/#v=1&config=ntnu&search=%s"
-                                % quote_plus(room_name)
-                            )
-
-                        rooms.add((room_code, room_name, room_url))
-
-                    staff = {(s["name"], s.get("url", "")) for s in activity["staff"]}
-
-                    key = (
-                        start.weekday(),
-                        start.time(),
-                        end.time(),
-                        lecture_type,
-                        title or "",
-                        summary or "",
-                        stream or "",
-                        tuple(sorted(groups)),
-                        tuple(sorted(rooms)),
-                        tuple(sorted(staff)),
-                    )
-                    grouping = groupings.setdefault(
-                        key, {"weeks": set(), "activities": []}
-                    )
-                    grouping["weeks"].add(activity["week"])
-                    grouping["activities"].append(activity)
-
-                # TODO: see if we can move the grouping to the base scraper?
-                for key, grouping in sorted(groupings.items()):
-                    (
-                        day,
-                        start,
-                        end,
-                        lecture_type,
-                        title,
-                        summary,
-                        stream,
-                        groups,
-                        rooms,
-                        lecturers,
-                    ) = key
-
+            for course in courses:
+                payload = fetch_course_lectures(self.semester, course)
+                activities = self._activities(course, payload.get("schedules", []))
+                for row, sources in group_lectures(course.code, activities):
+                    # The interactive scraper historically doesn't persist staff.
                     yield {
-                        "course": c,
-                        "type": lecture_type,
-                        "day": day,
-                        "start": start,
-                        "end": end,
-                        "weeks": grouping["weeks"],
-                        "rooms": rooms,
-                        "groups": groups,
-                        # FIXME: Why is staff dropped?
-                        "lecturers": tuple(),
-                        # TODO: Pass through displin to use as groups for med students?
-                        # "disiplin": disiplin,
-                        "title": title,
-                        "summary": summary or None,
-                        "stream": stream or None,
-                        "_source": {
-                            "course": c.code,
-                            "activities": grouping["activities"],
-                        },
+                        **row,
+                        "course": course,
+                        "lecturers": (),
+                        "_source": {"course": course.code, "activities": sources},
                     }
+
+    def _activities(self, course, activities):
+        term = activity_term(self.semester)
+        for activity in activities:
+            self.source_data = {"course": course.code, "activity": activity}
+            if activity["artermin"] == term:
+                yield activity
+
+
+def activity_term(semester):
+    return f"{semester.year}_{'HØST' if semester.type == Semester.FALL else 'VÅR'}"
+
+
+def group_lectures(code, activities):
+    """Group a course's same-term activities into recurring weekly slots.
+
+    Return contributing activities separately for scraper diagnostics.
+    Staff URLs distinguish source groupings but Plan stores names only.
+    """
+    groupings = {}
+    for activity in activities:
+        start = datetime.datetime.fromtimestamp(activity["from"] / 1000, tz=TZ)
+        end = datetime.datetime.fromtimestamp(activity["to"] / 1000, tz=TZ)
+        lecture_type = activity.get("name", activity["acronym"]).strip()
+        title = re.sub(r"^\d+(-\d*)?\s?", "", activity["title"]).strip()
+        summary = activity["summary"].strip()
+        stream = None
+
+        groups = set(activity.get("studyProgramKeys", []))
+
+        if not groups:
+            groups = set(activity.get("disiplin", []))
+
+        # TODO: migrate `mlreal` to `MLREAL`
+        # TODO: match existing code without looking at case
+
+        # Remove these if the are equal course code or type
+        if not title or title == code or lecture_type == title:
+            title = None
+        if (
+            not summary
+            or summary == code
+            or summary == lecture_type
+            or summary == title
+        ):
+            summary = None
+
+        rooms = set()
+        for r in activity["rooms"]:
+            room_code = r["id"]
+            room_name = r["room"]
+            room_url = r.get("url", "")
+
+            if r["building"] == "Digital undervisning":
+                stream_url = utils.clean_string(room_url)
+                if utils.valid_url(stream_url) and stream is None:
+                    stream = stream_url
+                elif utils.valid_url(stream_url) and stream_url != stream:
+                    logging.warning(
+                        "Multiple stream links for %s; using %s",
+                        code,
+                        stream,
+                    )
+                continue
+            elif not room_url:
+                # Fallback to searching if not known:
+                room_url = (
+                    "https://use.mazemap.com/#v=1&config=ntnu&search=%s"
+                    % quote_plus(room_name)
+                )
+
+            rooms.add((room_code, room_name, room_url))
+
+        staff = {(s["name"], s.get("url", "")) for s in activity["staff"]}
+
+        key = (
+            start.weekday(),
+            start.time(),
+            end.time(),
+            lecture_type,
+            title or "",
+            summary or "",
+            stream or "",
+            tuple(sorted(groups)),
+            tuple(sorted(rooms)),
+            tuple(sorted(staff)),
+        )
+        grouping = groupings.setdefault(key, {"weeks": set(), "activities": []})
+        grouping["weeks"].add(activity["week"])
+        grouping["activities"].append(activity)
+
+    for key, grouping in sorted(groupings.items()):
+        (
+            day,
+            start,
+            end,
+            lecture_type,
+            title,
+            summary,
+            stream,
+            groups,
+            rooms,
+            lecturers,
+        ) = key
+
+        yield (
+            {
+                "type": lecture_type,
+                "day": day,
+                "start": start,
+                "end": end,
+                "weeks": grouping["weeks"],
+                "rooms": rooms,
+                "groups": groups,
+                "lecturers": sorted({name for name, _ in lecturers}),
+                "title": title,
+                "summary": summary or None,
+                "stream": stream or None,
+            },
+            grouping["activities"],
+        )
 
 
 class Rooms(base.RoomScraper):
