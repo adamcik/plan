@@ -147,6 +147,24 @@ def test_insert_times_uses_24_hour_format_in_english_locale(
     assert timetable.table[0][0][0]["time"] == "08:15 - 09:00"
 
 
+@pytest.mark.parametrize("day", [5, 6])
+def test_weekend_lectures_do_not_enter_weekday_grid(
+    serialized_schedule_data, cache_isolation, frozen_time, day
+):
+    semester = Semester.objects.get(year=2009, type=Semester.SPRING)
+    student = Student.objects.get(slug="adamcik")
+    lecture = Lecture.objects.get_lectures_data(semester.id, student.id)[0]
+    weekday = replace(lecture, day=0, exclude=False)
+    weekend = replace(weekday, day=day)
+    timetable = Timetable([weekday, weekend])
+    timetable.place_lectures(week=None)
+    timetable.do_expansion()
+    timetable.add_markers()
+
+    assert [item["l"] for item in timetable.lectures] == [weekday]
+    assert all(len(row) == 5 for row in timetable.table)
+
+
 def test_timetable_warns_about_unmappable_lectures(
     serialized_schedule_data, cache_isolation, frozen_time, caplog
 ):

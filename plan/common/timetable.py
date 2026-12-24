@@ -16,28 +16,32 @@ logger = logging.getLogger(__name__)
 
 class Timetable:
     slots = len(settings.TIMETABLE_SLOTS)
+    days = Lecture.DAYS[:5]
 
     def __init__(self, lectures):
         self.lecture_queryset = lectures
         self.lectures = []
-        self.table = [[[{}] for a in Lecture.DAYS] for b in range(self.slots)]
-        self.span = [1] * len(Lecture.DAYS)
-        self.date = [None] * len(Lecture.DAYS)
+        self.table = [[[{}] for a in self.days] for b in range(self.slots)]
+        self.span = [1] * len(self.days)
+        self.date = [None] * len(self.days)
 
     def header(self):
-        for i, name in Lecture.DAYS:
+        for i, name in self.days:
             yield self.span[i], self.date[i], name
 
     def set_week(self, year, week):
         first_day = utils.first_date_in_week(year, week)
-        self.date = [
-            (first_day + datetime.timedelta(days=i)) for i, name in Lecture.DAYS
-        ]
+        self.date = [(first_day + datetime.timedelta(days=i)) for i, name in self.days]
 
     def place_lectures(self, week):
         """Add basics to datastructure"""
 
         for i, lecture in enumerate(self.lecture_queryset):
+            # Keep weekend observations available to calendars and course data,
+            # without indexing outside the weekday-only timetable grid.
+            if lecture.day not in dict(self.days):
+                continue
+
             if lecture.exclude or (week and week not in lecture.week_numbers):
                 continue
 
