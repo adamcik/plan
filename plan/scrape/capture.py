@@ -7,6 +7,8 @@ remain internal; an offline decoder receives a verified Snapshot instead.
 
 import datetime
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Protocol
 
 import pydantic
@@ -21,6 +23,7 @@ __all__ = [
     "CaptureError",
     "Context",
     "load_snapshot",
+    "recurring_root",
     "run_capture",
 ]
 
@@ -80,6 +83,13 @@ def run_capture(
                 run._record(result)
 
     return run.manifest
+
+
+@contextmanager
+def recurring_root(directory: Path) -> Iterator[Path]:
+    """Serialize recurring jobs across fresh run directories, including import."""
+    with _archive.locked_directory(directory, lock_name=".capture.lock") as root:
+        yield root
 
 
 def _utc_now() -> datetime.datetime:

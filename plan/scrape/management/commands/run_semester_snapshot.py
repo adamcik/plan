@@ -4,7 +4,7 @@ from pathlib import Path
 
 from django.core.management import BaseCommand, CommandError, call_command
 
-from plan.scrape import _archive, capture
+from plan.scrape import capture
 from plan.scrape.management._capture import add_capture_arguments
 
 
@@ -36,11 +36,9 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         try:
-            with _archive.locked_directory(
-                options["directory"], lock_name=".capture.lock"
-            ) as directory:
+            with capture.recurring_root(options["directory"]) as directory:
                 self._capture(directory, options)
-        except _archive.ArchiveError as error:
+        except capture.CaptureError as error:
             raise CommandError(
                 "another snapshot run is using this archive root"
             ) from error

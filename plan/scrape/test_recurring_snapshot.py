@@ -1,5 +1,3 @@
-import fcntl
-
 import pytest
 
 from django.core.management import CommandError, call_command
@@ -37,8 +35,7 @@ def test_failed_run_keeps_previous_success(monkeypatch, tmp_path):
 
 
 def test_overlapping_runs_are_rejected(tmp_path):
-    with (tmp_path / ".capture.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with capture.recurring_root(tmp_path):
         with pytest.raises(CommandError, match="another snapshot run"):
             call_command(
                 "run_semester_snapshot", year=2026, type="spring", directory=tmp_path
