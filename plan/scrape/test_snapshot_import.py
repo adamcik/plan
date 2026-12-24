@@ -100,46 +100,53 @@ def test_user_exclusions_prevent_destructive_rematching(monkeypatch, tmp_path):
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("retire_course", [True, False])
+@pytest.mark.parametrize("change", ["retire", "delete", "rematch"])
 def test_committed_preference_after_planning_aborts_import(
-    monkeypatch, tmp_path, retire_course
+    monkeypatch, tmp_path, change
 ):
     importing.import_snapshot(
         full_snapshot(monkeypatch, tmp_path / "first"), create=True
     )
     lecture = Lecture.objects.get()
     student = Student.objects.create(slug="concurrent")
+    schedule = {"schedules": []}
+    if change == "rematch":
+        schedule = source_schedule()
+        for activity in schedule["schedules"]:
+            activity.update(title="Replacement", studyProgramKeys=["OTHER"])
+
     newer = new_capture(
         monkeypatch,
         tmp_path / "newer",
-        course_rows=[source_course("NEW1001" if retire_course else "TDT4100")],
-        schedule={"schedules": []},
+        course_rows=[source_course("NEW1001" if change == "retire" else "TDT4100")],
+        schedule=schedule,
     )
-    log_stats = importing._Examinations.log_stats
+    protect = importing._protect_preferences
 
     def save_preference():
         try:
             subscription = Subscription.objects.create(
                 student_id=student.pk, course_id=lecture.course_id
             )
-            if not retire_course:
+            if change != "retire":
                 subscription.exclude.add(lecture.pk)
         finally:
             connections.close_all()
 
-    def after_planning(self):
-        log_stats(self)
+    def after_planning(*args):
         with ThreadPoolExecutor(max_workers=1) as executor:
             executor.submit(save_preference).result(timeout=10)
+        protect(*args)
 
-    monkeypatch.setattr(importing._Examinations, "log_stats", after_planning)
+    monkeypatch.setattr(importing, "_protect_preferences", after_planning)
     with pytest.raises(importing.SnapshotImportError, match="preferences changed"):
         importing.import_snapshot(newer, max_delete_percent=100)
     assert Lecture.objects.filter(pk=lecture.pk).exists()
     subscription = Subscription.objects.get(student=student)
     assert subscription.course_id == lecture.course_id
-    if not retire_course:
+    if change != "retire":
         assert subscription.exclude.filter(pk=lecture.pk).exists()
+        assert subscription.exclude.get().title == lecture.title
 
 
 @pytest.mark.django_db(transaction=True)
@@ -154,7 +161,7 @@ def test_active_preference_edit_rejects_deletion_without_waiting(monkeypatch, tm
     )
     newer = new_capture(monkeypatch, tmp_path / "newer", schedule={"schedules": []})
     ready, release = Event(), Event()
-    log_stats = importing._Examinations.log_stats
+    protect = importing._protect_preferences
 
     def edit():
         try:
@@ -168,12 +175,12 @@ def test_active_preference_edit_rejects_deletion_without_waiting(monkeypatch, tm
     with ThreadPoolExecutor(max_workers=1) as executor:
         pending = []
 
-        def after_planning(self):
-            log_stats(self)
+        def after_planning(*args):
             pending.append(executor.submit(edit))
             assert ready.wait(timeout=10)
+            protect(*args)
 
-        monkeypatch.setattr(importing._Examinations, "log_stats", after_planning)
+        monkeypatch.setattr(importing, "_protect_preferences", after_planning)
         try:
             with pytest.raises(
                 importing.SnapshotImportError, match="preferences are being edited"
@@ -188,14 +195,14 @@ def test_active_preference_edit_rejects_deletion_without_waiting(monkeypatch, tm
     assert subscription.alias == "after"
 
 
-@pytest.mark.parametrize("field", ["studyProgramKeys", "disiplin"])
-@pytest.mark.parametrize("groups", ["MAAR", {}, None, [123], [""]])
-def test_malformed_group_arrays_fail_before_legacy_normalization(
-    monkeypatch, tmp_path, field, groups
+@pytest.mark.parametrize("field", ["studyProgramKeys", "disiplin", "rooms", "staff"])
+@pytest.mark.parametrize("members", ["", "MAAR", {}, None, [123], [""]])
+def test_malformed_activity_arrays_fail_before_normalization(
+    monkeypatch, tmp_path, field, members
 ):
     payload = source_schedule()
     for activity in payload["schedules"]:
-        activity[field] = groups
+        activity[field] = members
     archived = new_capture(monkeypatch, tmp_path, schedule=payload)
     with pytest.raises(importing.SnapshotImportError):
         importing.import_snapshot(archived, create=True)

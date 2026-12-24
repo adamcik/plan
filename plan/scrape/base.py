@@ -143,13 +143,12 @@ class Scraper:
                     obj, created = self.save(data, kwargs)
                     self.log_persisted(obj)
 
-                    changes = self.update_m2m(obj, data)
-
                     if created:
+                        self.update_m2m(obj, data)
                         self.log_created(obj)
                         continue
 
-                    changes.update(self.update(obj, data, kwargs["defaults"]))
+                    changes = self.update_existing(obj, data, kwargs["defaults"])
 
                     if changes:
                         self.log_updated(obj, changes)
@@ -212,6 +211,12 @@ class Scraper:
         except IntegrityError:
             lookup = {key: value for key, value in kwargs.items() if key != "defaults"}
             return self.queryset().get(**lookup), False
+
+    def update_existing(self, obj, data, defaults):
+        """Report relation and field changes together for an existing match."""
+        changes = self.update_m2m(obj, data)
+        changes.update(self.update(obj, data, defaults))
+        return changes
 
     def update_m2m(self, obj, data):
         changes = {}

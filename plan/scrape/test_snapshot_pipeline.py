@@ -1,4 +1,6 @@
 import datetime
+import gzip
+import hashlib
 
 import pytest
 
@@ -6,6 +8,7 @@ from django.core.management import CommandError, call_command
 
 from plan.common.models import Course, Lecture, Semester
 from plan.scrape import capture, importing, snapshot
+from plan.scrape._encoding import json_bytes
 from plan.scrape.models import SnapshotImportRun
 from plan.scrape.test_ntnu_capture import full_snapshot, install_source
 from plan.scrape.test_snapshot_import import new_capture
@@ -125,6 +128,58 @@ def test_accepted_id_cannot_be_reused_for_changed_payload(monkeypatch, tmp_path)
     with pytest.raises(importing.SnapshotImportError, match="different content"):
         importing.import_snapshot(archived)
     assert Course.objects.get().name == "TDT4100"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_cache_failure_preserves_committed_watermark(monkeypatch, tmp_path):
+    older = full_snapshot(monkeypatch, tmp_path / "older")
+    newer = full_snapshot(monkeypatch, tmp_path / "newer")
+
+    def unavailable(semester):
+        raise OSError("cache offline")
+
+    monkeypatch.setattr(
+        "plan.common.snapshot.delete_semester_freshness_cache", unavailable
+    )
+    with pytest.raises(OSError, match="cache offline"):
+        importing.import_snapshot(newer, create=True)
+    assert Lecture.objects.count() == 1
+    assert SnapshotImportRun.objects.get().status == "succeeded"
+    with pytest.raises(importing.SnapshotImportError, match="older"):
+        importing.import_snapshot(older)
+
+
+def test_repacking_an_accepted_archive_preserves_identity(monkeypatch, tmp_path):
+    archived = full_snapshot(monkeypatch, tmp_path)
+    importing.import_snapshot(archived, create=True)
+    digest = archived.content_digest
+    stored = archived.manifest.results[0]
+    compressed = tmp_path / stored.file
+    compressed.with_suffix("").write_bytes(gzip.decompress(compressed.read_bytes()))
+    stored.file = stored.file.removesuffix(".gz")
+    (tmp_path / capture.MANIFEST_NAME).write_text(archived.manifest.model_dump_json())
+    repacked = capture.load_snapshot(tmp_path)
+    assert repacked.content_digest == digest
+    importing.import_snapshot(repacked)
+    assert SnapshotImportRun.objects.filter(status="succeeded").count() == 2
+
+
+def test_plain_archive_audit_before_repacking_is_still_recognized(
+    monkeypatch, tmp_path
+):
+    archived = full_snapshot(monkeypatch, tmp_path)
+    importing.import_snapshot(archived, create=True)
+    # Reproduce the pre-normalization audit of the plain representation.
+    manifest = archived.manifest.model_dump(mode="json")
+    for stored in manifest["results"]:
+        stored["file"] = stored["file"].removesuffix(".gz")
+    results = [result.model_dump(mode="json") for result in archived.results]
+    previous = hashlib.sha256(
+        json_bytes({"manifest": manifest, "results": results})
+    ).hexdigest()
+    SnapshotImportRun.objects.update(content_sha256=previous)
+    importing.import_snapshot(archived)
+    assert SnapshotImportRun.objects.filter(status="succeeded").count() == 2
 
 
 def test_completed_run_can_be_resumed_and_reimported_without_refetch(

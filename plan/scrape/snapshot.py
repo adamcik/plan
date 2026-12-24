@@ -156,8 +156,31 @@ class Snapshot:
 
     @property
     def content_digest(self) -> str:
+        """Identify an observation independently of its physical representation.
+
+        Use the standard gzip writer's logical names to preserve existing audit
+        hashes even when some or all responses are stored as plain JSON.
+        """
+        return self._digest(".json.gz")
+
+    def legacy_digests(self) -> set[str]:
+        """Recognize audits that included physical filenames.
+
+        Older archives may be entirely plain or a resumed mix. A mixed
+        layout must still be available to verify its original audit hash.
+        """
+        return {self._digest(".json"), self._digest(None)}
+
+    def _digest(self, suffix: str | None) -> str:
+        manifest = self.manifest.model_dump(mode="json")
+        if suffix is not None:
+            for stored in manifest["results"]:
+                if stored["status"] == ResultStatus.SUCCESS:
+                    stored["file"] = f"responses/{stored['request_id']}{suffix}"
+                else:
+                    stored["file"] = f"failures/{stored['sha256']}{suffix}"
         data = {
-            "manifest": self.manifest.model_dump(mode="json"),
+            "manifest": manifest,
             "results": [result.model_dump(mode="json") for result in self.results],
         }
         return hashlib.sha256(json_bytes(data)).hexdigest()

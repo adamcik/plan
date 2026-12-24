@@ -1,12 +1,11 @@
-"""Offline reconciliation with one transaction and explicit deletion limits.
+"""Reconcile an offline observation with one semester's operational data.
 
-Lecture matching deliberately uses the existing recurring-lecture heuristic,
-not unproven NTNU activity identities. If matching would remove a lecture with
-user exclusions, reject the entire import instead of losing that preference.
+The roster scopes examinations and lectures independently: an unavailable
+timetable preserves lectures without suppressing exam updates. Selected
+courses missing from the roster retain their events. Plan deletions before
+applying any so course cascades cannot bypass event limits or user choices.
 """
 
-import copy
-import datetime
 import html
 import logging
 import math
@@ -45,6 +44,12 @@ def load_for_import(path, *, dry_run=False):
 def import_snapshot(
     artifact: snapshot.Snapshot, *, create=False, dry_run=False, max_delete_percent=10
 ):
+    """Decode before locking the semester, then commit success with the data.
+
+    Start the audit outside reconciliation so failures survive rollback. Dry
+    runs leave no audit. Capture start establishes freshness: resuming an older
+    observation must not let it supersede a newer one.
+    """
     manifest = artifact.manifest
     content_hash = artifact.content_digest
     run = None if dry_run else _audit_run(manifest, content_hash)
@@ -53,7 +58,7 @@ def import_snapshot(
         decoded = _decode_snapshot(artifact)
         stage = "reconciliation"
         return _import_snapshot(
-            manifest,
+            artifact,
             decoded,
             create=create,
             dry_run=dry_run,
@@ -63,7 +68,11 @@ def import_snapshot(
         )
     except Exception as error:
         if run is not None:
-            SnapshotImportRun.objects.filter(pk=run.pk).update(
+            # Cache invalidation may fail after commit. Propagate that error
+            # without revoking the committed success or its freshness watermark.
+            SnapshotImportRun.objects.filter(
+                pk=run.pk, status=SnapshotImportRun.Status.RUNNING
+            ).update(
                 status=SnapshotImportRun.Status.FAILED,
                 error=f"{stage}: {error}",
                 finished_at=timezone.now(),
@@ -90,16 +99,11 @@ def _audit_run(
 
 
 def _import_snapshot(
-    manifest, decoded, *, create, dry_run, max_delete_percent, run, content_hash
+    artifact, decoded, *, create, dry_run, max_delete_percent, run, content_hash
 ):
+    manifest = artifact.manifest
     if not math.isfinite(max_delete_percent) or not 0 <= max_delete_percent <= 100:
         raise SnapshotImportError("max-delete-percent must be between 0 and 100")
-
-    data = decoded.model_dump(mode="json")
-    sections = {
-        name: {"status": "complete", "records": data[name]}
-        for name in ("courses", "lectures", "examinations")
-    }
 
     with transaction.atomic():
         semester_data = decoded.semester.model_dump()
@@ -122,65 +126,61 @@ def _import_snapshot(
                 "snapshot is older than the latest successful import"
             )
 
-        if (
+        other_hashes = set(
             SnapshotImportRun.objects.filter(
                 snapshot_id=manifest.snapshot_id,
                 status=SnapshotImportRun.Status.SUCCEEDED,
             )
             .exclude(content_sha256=content_hash)
-            .exists()
-        ):
+            .values_list("content_sha256", flat=True)
+        )
+        if other_hashes and not other_hashes <= artifact.legacy_digests():
             raise SnapshotImportError(
                 "snapshot ID was already imported with different content"
             )
 
-        importers = [_Courses(semester, sections["courses"], max_delete_percent)]
-        changed = importers[0].run()
-
-        course_ids = [
-            Course.objects.get(
-                semester=semester, code=record["code"], version=record["version"]
-            ).pk
-            for record in sections["courses"]["records"]
-        ]
+        courses = _Courses(semester, decoded.courses, max_delete_percent)
+        changed = courses.run()
+        by_identity = {}
+        for course in Course.objects.filter(semester=semester):
+            key = (course.code, course.version)
+            if key in by_identity:
+                raise SnapshotImportError(f"ambiguous course identity: {key}")
+            by_identity[key] = course
+        roster = {row.identity: by_identity[row.identity] for row in decoded.courses}
         unavailable = {
-            (course.code, course.version)
-            for course in decoded.unavailable_lecture_courses
+            course.identity for course in decoded.unavailable_lecture_courses
         }
         lecture_course_ids = [
-            course_id
-            for course_id, record in zip(
-                course_ids, sections["courses"]["records"], strict=True
-            )
-            if (record["code"], record["version"]) not in unavailable
+            course.pk for key, course in roster.items() if key not in unavailable
         ]
         # Include children of retiring courses in both original counts and
         # deletion plans. Otherwise a course cascade bypasses both event limits.
-        retiring = importers[0].pending_deletions
-        importers.extend(
-            [
-                _Lectures(
-                    semester,
-                    sections["lectures"],
-                    max_delete_percent,
-                    lecture_course_ids + retiring,
-                ),
-                _Examinations(
-                    semester,
-                    sections["examinations"],
-                    max_delete_percent,
-                    course_ids + retiring,
-                ),
-            ]
+        retiring = courses.pending_deletions
+        lectures = _Lectures(
+            semester,
+            decoded.lectures,
+            max_delete_percent,
+            roster,
+            lecture_course_ids + retiring,
         )
-        for importer in importers[1:]:
-            changed = importer.run() or changed
+        examinations = _Examinations(
+            semester,
+            decoded.examinations,
+            max_delete_percent,
+            roster,
+            [course.pk for course in roster.values()] + retiring,
+        )
+        changed = lectures.run() or changed
+        changed = examinations.run() or changed
 
         _protect_preferences(
-            importers[0].pending_deletions, importers[1].pending_deletions
+            retiring, lectures.pending_deletions + lectures.ambiguous_matches
         )
-        for importer in reversed(importers):
-            importer.apply_deletions()
+        # Delete children explicitly before their parents can cascade.
+        lectures.apply_deletions()
+        examinations.apply_deletions()
+        courses.apply_deletions()
 
         if changed and not dry_run:
             bump_semester_freshness(semester)
@@ -189,10 +189,11 @@ def _import_snapshot(
             transaction.set_rollback(True)
 
         stats = {
-            type(importer).__name__.lstrip("_").lower(): dict(importer.stats)
-            for importer in importers
+            "courses": dict(courses.stats),
+            "lectures": dict(lectures.stats),
+            "examinations": dict(examinations.stats),
         }
-        observed = {(row.course.code, row.course.version) for row in decoded.lectures}
+        observed = {row.course.identity for row in decoded.lectures}
         stats["lectures"].update(
             available_courses=len(lecture_course_ids),
             empty_courses=len(lecture_course_ids) - len(observed),
@@ -219,7 +220,8 @@ def _protect_preferences(course_ids, lecture_ids):
     if not course_ids and not lecture_ids:
         return
 
-    # Fence only the final deletion phase, not the long reconciliation. Waiting
+    # A late exclusion can follow a rematch even when nothing is deleted.
+    # Fence only the final check, not the long reconciliation. Waiting
     # on an in-flight edit risks deadlocking against rows the importer updated;
     # fail fast instead. Recheck after acquiring the fence to see committed edits.
     tables = (Subscription._meta.db_table, Subscription.exclude.through._meta.db_table)
@@ -241,7 +243,7 @@ def _protect_preferences(course_ids, lecture_ids):
         ).exists()
     ):
         raise SnapshotImportError(
-            "user preferences changed during import; retry after reviewing deletions"
+            "user preferences changed during import; review deletions and rematches"
         )
 
 
@@ -268,9 +270,16 @@ def _decode_snapshot(artifact: snapshot.Snapshot) -> records.SemesterRecords:
 
 
 class _GuardedImport:
-    def __init__(self, semester, section, max_delete_percent):
+    """Reuse scraper matching and persistence while deferring deletion.
+
+    Scraper.run marks observed rows by import time, then passes unmatched
+    rows to delete(). Keep those IDs until every entity has been checked
+    against its original count and the final preference check has passed.
+    """
+
+    def __init__(self, semester, rows, max_delete_percent):
         super().__init__(semester)
-        self.section = section
+        self.rows = rows
         self.max_delete_percent = max_delete_percent
         self.pending_deletions = []
 
@@ -293,29 +302,24 @@ class _GuardedImport:
         if self.pending_deletions:
             self.queryset().filter(pk__in=self.pending_deletions).delete()
 
-    def prepare_delete(self):
-        if self.section["status"] != "complete":
-            return self.queryset().none()
-
-        return super().prepare_delete()
-
 
 class _Courses(_GuardedImport, base.CourseScraper):
     extra_fields = (*base.CourseScraper.extra_fields, "syllabus")
 
     def scrape(self):
-        for record in copy.deepcopy(self.section["records"]):
-            if record.get("syllabus") is None:
-                record.pop("syllabus", None)
-            yield record
+        for row in self.rows:
+            yield row.model_dump(
+                exclude={"syllabus"} if row.syllabus is None else set()
+            )
 
     def prepare_delete(self):
         return super().prepare_delete().filter(subscription__isnull=True)
 
 
 class _CourseRelatedImport(_GuardedImport):
-    def __init__(self, semester, section, max_delete_percent, course_ids):
-        super().__init__(semester, section, max_delete_percent)
+    def __init__(self, semester, rows, max_delete_percent, roster, course_ids):
+        super().__init__(semester, rows, max_delete_percent)
+        self.roster = roster
         self.course_ids = course_ids
 
     def queryset(self):
@@ -325,39 +329,42 @@ class _CourseRelatedImport(_GuardedImport):
         return queryset.filter(course_id__in=self.course_ids)
 
     def scrape(self):
-        for record in copy.deepcopy(self.section["records"]):
-            reference = record.pop("course")
-            course = Course.objects.get(semester=self.semester, **reference)
-            record["course"] = course
-            yield self.convert(record)
-
-    def convert(self, record):
-        return record
+        for row in self.rows:
+            record = row.model_dump(exclude={"course"})
+            record["course"] = self.roster[row.course.identity]
+            yield record
 
 
 class _Lectures(_CourseRelatedImport, base.LectureScraper):
-    def save(self, data, kwargs):
-        lecture, created = super().save(data, kwargs)
-        if created or not lecture.excluded_from.exists():
-            return lecture, created
+    """Preserve recurring lecture identities without transferring exclusions.
 
-        # The legacy heuristic can match on room alone. An exclusion must
-        # stay attached to the same teaching group, even with a 100% limit.
+    Source activities lack a proven stable recurring identity. A heuristic
+    match can avoid replacing a row, but room alone can earn a match and
+    does not establish that the student meant to exclude the new group.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ambiguous_matches = []
+
+    def update_existing(self, lecture, data, defaults):
+        changes = super().update_existing(lecture, data, defaults)
+        # Reuse the persistence diff rather than rereading every relation for
+        # every lecture. Adding previously unreported staff is not a rematch.
+        old_title, new_title = changes.get("title", (None, None))
+        old_staff, new_staff = changes.get("lecturers", (set(), set()))
         if (
-            (lecture.title or None) != (data["title"] or None)
-            or set(lecture.groups.all()) != set(data["groups"])
-            or set(lecture.weeks.values_list("number", flat=True)) != set(data["weeks"])
-            or set(lecture.rooms.all()) != set(data["rooms"])
-            or not set(lecture.lecturers.all()).issubset(data["lecturers"])
+            (old_title or None) != (new_title or None)
+            or {"groups", "weeks", "rooms"}.intersection(changes)
+            or old_staff - new_staff
         ):
-            raise SnapshotImportError("ambiguous lecture match with user exclusions")
+            if lecture.excluded_from.exists():
+                raise SnapshotImportError(
+                    "ambiguous lecture match with user exclusions"
+                )
+            self.ambiguous_matches.append(lecture.pk)
 
-        return lecture, created
-
-    def convert(self, record):
-        record["start"] = datetime.time.fromisoformat(record["start"])
-        record["end"] = datetime.time.fromisoformat(record["end"])
-        return record
+        return changes
 
     def room(self, code, name, url):
         if url and "&amp;" in url:
@@ -381,6 +388,7 @@ class _Lectures(_CourseRelatedImport, base.LectureScraper):
 
 
 class _Examinations(_CourseRelatedImport, base.ExamScraper):
-    def convert(self, record):
-        record["exam_date"] = datetime.date.fromisoformat(record.pop("date"))
-        return record
+    def scrape(self):
+        for record in super().scrape():
+            record["exam_date"] = record.pop("date")
+            yield record
