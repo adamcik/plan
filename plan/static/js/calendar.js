@@ -40,12 +40,18 @@
         return data;
       })
       .then((data) => {
-        const start = d3.utcDay.offset(d3.min(data, (d) => d.date));
-        const end = d3.utcDay.offset(d3.max(data, (d) => d.date));
+        const iso_year = (d) => Number(d3.utcFormat("%G")(d));
+        const iso_week = (d) => Number(d3.utcFormat("%V")(d));
+        const iso_dow = (d) => Number(d3.utcFormat("%u")(d));
 
-        const iso_year = (d) => Number(d3.timeFormat("%G")(d));
-        const iso_week = (d) => Number(d3.timeFormat("%V")(d));
-        const iso_dow = (d) => Number(d3.timeFormat("%u")(d));
+        const width = 920;
+        const marginLeft = 40;
+        const marginRight = 0;
+        const marginTop = 0;
+        const marginBottom = 0;
+        // Reserve one cell-height row for month labels above each year's seven days.
+        const weekdays = [-1, 1, 2, 3, 4, 5, 6, 7];
+        const colorDomain = d3.extent(data, (d) => d.value);
 
         function calendar({ date = Plot.identity, inset = 0.5, ...options } = {}) {
           let D;
@@ -89,85 +95,108 @@
           }
         }
 
-        return Plot.plot({
-          padding: 0,
-          width: 920,
-          height: d3.utcYear.count(start, end) * 100,
-          //marginLeft: 10,
-          x: {
-            axis: null,
-            domain: d3.range(53),
-          },
-          y: {
-            axis: "left",
-            tickFormat: Plot.formatWeekday("en"),
-            tickSize: 0,
-            domain: [-1, 1, 2, 3, 4, 5, 6, 7],
-            ticks: [1, 2, 3, 4, 5, 6, 7],
-          },
-          fy: {
-            tickFormat: "",
-            reverse: true,
-          },
-          color: {
-            // FIXME: Tweak scale
-            scheme: "Greens",
-            type: "pow",
-            exponent: 1 / 5,
-          },
-          marks: [
-            Plot.cell(
-              data,
-              calendar({
-                date: "date",
-                fill: (d) => d.value,
-                title: (d) => `${d3.utcFormat("%Y-%m-%d")(d.date)}\n${d.value} new timetables`,
-              }),
-            ),
-            new MonthLine(
-              d3.utcMonths(d3.utcMonth(start), end),
-              calendar({ stroke: "white", strokeWidth: 3 }),
-            ),
-            Plot.text(
-              d3.utcMonths(d3.utcMonth(start), end).map(d3.utcThursday.ceil),
-              calendar({
-                text: d3.utcFormat("%b"),
-                frameAnchor: "left",
-                y: -1,
-                dx: -5,
-              }),
-            ),
-            Plot.text(
-              // Group by last sunday of the month, i.e. get next month and go one day back, then find sunday.
-              [
-                ...d3.rollup(
+        // Each ISO year needs its own week scale, but all years share a color scale.
+        return d3
+          .groups(data, (d) => iso_year(d.date))
+          .sort(([a], [b]) => d3.descending(a, b))
+          .map(([year, data]) => {
+            const start = d3.utcDay.offset(d3.min(data, (d) => d.date));
+            const end = d3.utcDay.offset(d3.max(data, (d) => d.date));
+            // December 28 is always in the final ISO week of its year.
+            const weeks = d3.range(iso_week(new Date(Date.UTC(year, 11, 28))));
+            const cellSize = (width - marginLeft - marginRight) / weeks.length;
+
+            return Plot.plot({
+              padding: 0,
+              width,
+              height: marginTop + marginBottom + weekdays.length * cellSize,
+              marginLeft,
+              marginRight,
+              marginTop,
+              marginBottom,
+              x: {
+                axis: null,
+                domain: weeks,
+                round: false,
+              },
+              y: {
+                axis: "left",
+                tickFormat: Plot.formatWeekday("en"),
+                tickSize: 0,
+                domain: weekdays,
+                ticks: [1, 2, 3, 4, 5, 6, 7],
+                round: false,
+              },
+              fy: {
+                domain: [year],
+                tickFormat: "",
+                reverse: true,
+                padding: 0,
+                round: false,
+              },
+              color: {
+                domain: colorDomain,
+                // FIXME: Tweak scale
+                scheme: "Greens",
+                type: "pow",
+                exponent: 1 / 5,
+              },
+              marks: [
+                Plot.cell(
                   data,
-                  (v) => d3.sum(v, (d) => d.value),
-                  (d) => d3.utcThursday.floor(d3.utcDay.offset(d3.utcMonth.ceil(d.date), -1)),
+                  calendar({
+                    date: "date",
+                    fill: (d) => d.value,
+                    title: (d) => `${d3.utcFormat("%Y-%m-%d")(d.date)}\n${d.value} new timetables`,
+                  }),
                 ),
-              ].map(([date, value]) => ({ date, value })),
-              calendar({
-                date: "date",
-                text: (d) => d.value,
-                frameAnchor: "right",
-                y: -1,
-                dx: 5,
-              }),
-            ),
-            //Plot.text(
-            //  d3.utcDays(start, end),
-            //  calendar({ text: d3.utcFormat("%-d") }),
-            //),
-          ],
-        });
-      })
-      .then((plot) => {
-        if (styleNonce) {
-          plot.querySelectorAll("style").forEach((node) => {
-            node.setAttribute("nonce", styleNonce);
+                new MonthLine(
+                  d3.utcMonths(d3.utcMonth(start), end),
+                  calendar({ stroke: "white", strokeWidth: 3 }),
+                ),
+                Plot.text(
+                  d3.utcMonths(d3.utcMonth(start), end).map(d3.utcThursday.ceil),
+                  calendar({
+                    text: d3.utcFormat("%b"),
+                    frameAnchor: "left",
+                    y: -1,
+                    dx: -5,
+                  }),
+                ),
+                Plot.text(
+                  // Group by last sunday of the month, i.e. get next month and go one day back, then find sunday.
+                  [
+                    ...d3.rollup(
+                      data,
+                      (v) => d3.sum(v, (d) => d.value),
+                      (d) => d3.utcThursday.floor(d3.utcDay.offset(d3.utcMonth.ceil(d.date), -1)),
+                    ),
+                  ].map(([date, value]) => ({ date, value })),
+                  calendar({
+                    date: "date",
+                    text: (d) => d.value,
+                    frameAnchor: "right",
+                    y: -1,
+                    dx: 5,
+                  }),
+                ),
+                //Plot.text(
+                //  d3.utcDays(start, end),
+                //  calendar({ text: d3.utcFormat("%-d") }),
+                //),
+              ],
+            });
           });
+      })
+      .then((plots) => {
+        for (const plot of plots) {
+          if (styleNonce) {
+            plot.querySelectorAll("style").forEach((node) => {
+              node.setAttribute("nonce", styleNonce);
+            });
+          }
+          container.appendChild(plot);
         }
-        container.appendChild(plot);
       });
   };
 })();
