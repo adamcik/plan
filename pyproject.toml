@@ -86,3 +86,6 @@ section-order = [
 
 [tool.ruff.lint.isort.sections]
 "django" = ["django"]
+
+[tool.uv]
+exclude-newer = "1 week"

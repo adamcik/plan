@@ -51,6 +51,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Verify uv lockfile cooldown
+        uses: adamcik/nix-tooling/actions/verify-uv-lock@3ed4a85c6a790d573374347dc5619b63c97ef846
+
       - name: Install Nix
         uses: cachix/install-nix-action@v31
 
