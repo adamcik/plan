@@ -1,4 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["local>adamcik/renovate-config", "github>adamcik/renovate-config:automerge"]
+  "extends": [
+    "local>adamcik/renovate-config",
+    "github>adamcik/renovate-config:automerge",
+    "github>adamcik/renovate-config:uv-lock-maintenance"
+  ]
 }

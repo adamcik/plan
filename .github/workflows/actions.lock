@@ -11,6 +11,7 @@ workflows:
     '.github/workflows/release.yml': []
     '.github/workflows/workflow.yml':
         - 'actions/checkout@v4'
+        - 'adamcik/nix-tooling@3ed4a85c6a790d573374347dc5619b63c97ef846'
         - 'cachix/cachix-action@v16'
         - 'cachix/install-nix-action@v31'
 dependencies:
@@ -27,6 +28,11 @@ dependencies:
     'adamcik/nix-tooling@a73c6c63e01f95b7f7e88e95fc5a20a8339c66d4':
         ref: 'main'
         commit: 'sha1-a73c6c63e01f95b7f7e88e95fc5a20a8339c66d4'
+        owner_id: 82534
+        repo_id: 1361504018
+    'adamcik/nix-tooling@3ed4a85c6a790d573374347dc5619b63c97ef846':
+        ref: 'main'
+        commit: 'sha1-3ed4a85c6a790d573374347dc5619b63c97ef846'
         owner_id: 82534
         repo_id: 1361504018
     'cachix/cachix-action@v16':
