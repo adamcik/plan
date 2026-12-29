@@ -7,6 +7,7 @@ from django.core.management import BaseCommand, CommandError
 from django.utils.module_loading import import_string
 
 from plan.scrape import capture, snapshot
+from plan.scrape.management._capture import add_capture_arguments
 
 
 class Command(BaseCommand):
@@ -14,8 +15,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("capture", nargs="?", default="ntnu")
-        parser.add_argument("--year", required=True, type=int)
-        parser.add_argument("--type", required=True, choices=("spring", "fall"))
+        add_capture_arguments(parser)
         parser.add_argument(
             "--directory",
             required=True,
@@ -27,13 +27,6 @@ class Command(BaseCommand):
             action="store_true",
             help="Reuse this run's successes and retry missing or failed requests. Completed runs are unchanged.",
         )
-        parser.add_argument(
-            "--job",
-            action="append",
-            dest="jobs",
-            help="Source-specific acquisition job; repeat to select jobs. Discovery dependencies remain source-owned.",
-        )
-        parser.add_argument("--max-per-second", type=float, default=5)
         parser.add_argument(
             "--max-resume-age-hours",
             type=float,
