@@ -3,7 +3,7 @@ from pathlib import Path
 
 from django.core.management import BaseCommand, CommandError
 
-from plan.scrape import capture, importing, snapshot
+from plan.scrape import importing, snapshot
 
 
 class Command(BaseCommand):
@@ -26,7 +26,9 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         try:
-            artifact = capture.load_snapshot(options["artifact"])
+            artifact = importing.load_for_import(
+                options["artifact"], dry_run=options["dry_run"]
+            )
             stats = importing.import_snapshot(
                 artifact,
                 create=options["create"],
