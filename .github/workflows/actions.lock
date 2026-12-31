@@ -9,6 +9,10 @@ workflows:
     '.github/workflows/cleanup.yml':
         - 'actions/delete-package-versions@e5bc658cc4c965c472efe991f8beea3981499c55'
     '.github/workflows/release.yml': []
+    '.github/workflows/secret-scan.yml':
+        - 'actions/checkout@v4'
+        - 'adamcik/nix-tooling@7a3439fd69443c6658da99562a5e66e25833b719'
+        - 'cachix/install-nix-action@v31'
     '.github/workflows/workflow.yml':
         - 'actions/checkout@v4'
         - 'adamcik/nix-tooling@3ed4a85c6a790d573374347dc5619b63c97ef846'
@@ -25,14 +29,19 @@ dependencies:
         commit: 'sha1-e5bc658cc4c965c472efe991f8beea3981499c55'
         owner_id: 44036562
         repo_id: 237012274
-    'adamcik/nix-tooling@a73c6c63e01f95b7f7e88e95fc5a20a8339c66d4':
-        ref: 'main'
-        commit: 'sha1-a73c6c63e01f95b7f7e88e95fc5a20a8339c66d4'
-        owner_id: 82534
-        repo_id: 1361504018
     'adamcik/nix-tooling@3ed4a85c6a790d573374347dc5619b63c97ef846':
         ref: 'main'
         commit: 'sha1-3ed4a85c6a790d573374347dc5619b63c97ef846'
+        owner_id: 82534
+        repo_id: 1361504018
+    'adamcik/nix-tooling@7a3439fd69443c6658da99562a5e66e25833b719':
+        ref: 'main'
+        commit: 'sha1-7a3439fd69443c6658da99562a5e66e25833b719'
+        owner_id: 82534
+        repo_id: 1361504018
+    'adamcik/nix-tooling@a73c6c63e01f95b7f7e88e95fc5a20a8339c66d4':
+        ref: 'main'
+        commit: 'sha1-a73c6c63e01f95b7f7e88e95fc5a20a8339c66d4'
         owner_id: 82534
         repo_id: 1361504018
     'cachix/cachix-action@v16':
