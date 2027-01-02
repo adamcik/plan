@@ -10,7 +10,8 @@
 #
 # The local project package override (`plan`) is intentionally not defined here,
 # because it carries repository-specific version metadata injection.
-final: prev: let
+final:
+prev: let
   inherit (final) resolveBuildSystem;
 in {
   django = prev.django.overrideAttrs (old: {
