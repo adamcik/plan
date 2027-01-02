@@ -9,9 +9,9 @@
   packages = self.packages.${pkgs.stdenv.hostPlatform.system};
   instances = lib.filterAttrs (_: instance: instance.enable) cfg.instances;
   unitNames = lib.concatLists (lib.mapAttrsToList (name: instance:
-    ["plan-${name}" "plan-${name}-migrate" "plan-${name}-check"]
-    ++ lib.optional (instance.refreshCalendar != null) "plan-${name}-refresh")
-  instances);
+      ["plan-${name}" "plan-${name}-migrate" "plan-${name}-check"]
+      ++ lib.optional (instance.refreshCalendar != null) "plan-${name}-refresh")
+    instances);
   instanceType = types.submodule ({name, ...}: {
     options = {
       enable = lib.mkEnableOption "this Plan instance";
@@ -178,12 +178,13 @@ in {
       })
       instances;
 
-    users.users = lib.mapAttrs' (name: _:
-      lib.nameValuePair "plan-${name}" {
-        isSystemUser = true;
-        group = "plan-${name}";
-      })
-    instances;
+    users.users =
+      lib.mapAttrs' (name: _:
+        lib.nameValuePair "plan-${name}" {
+          isSystemUser = true;
+          group = "plan-${name}";
+        })
+      instances;
     users.groups = lib.mkMerge (lib.mapAttrsToList (name: instance: {
         "plan-${name}" = {};
         "${instance.socketGroup}" = {};
@@ -191,38 +192,38 @@ in {
       instances);
 
     systemd.services = lib.mkMerge (lib.mapAttrsToList (name: instance:
-      {
-        "plan-${name}" = {
-          description = "Plan web instance ${name}";
-          wantedBy = ["multi-user.target"];
-          wants = ["network-online.target"];
-          after = ["network-online.target"];
-          environment = environment name instance;
-          serviceConfig =
-            serviceConfig name instance
-            // {
-              ExecStart = "${packages.plan-web}/bin/plan-uwsgi";
-              RuntimeDirectory = "plan-${name}";
-              RuntimeDirectoryMode = "0755";
-              SupplementaryGroups = [instance.socketGroup];
-              Restart = "on-failure";
-              RestartSec = 5;
-              TimeoutStopSec = 45;
-            };
-        };
-        "plan-${name}-migrate" =
-          commandUnit name instance
-          "Apply Plan database migrations for ${name}" "migrate --noinput";
-        "plan-${name}-check" =
-          commandUnit name instance
-          "Check Plan configuration and migrations for ${name}" "migrate --check";
-      }
-      // lib.optionalAttrs (instance.refreshCalendar != null) {
-        "plan-${name}-refresh" =
-          commandUnit name instance
-          "Refresh Plan materialized views for ${name}" "refresh_materialized_views";
-      })
-    instances);
+        {
+          "plan-${name}" = {
+            description = "Plan web instance ${name}";
+            wantedBy = ["multi-user.target"];
+            wants = ["network-online.target"];
+            after = ["network-online.target"];
+            environment = environment name instance;
+            serviceConfig =
+              serviceConfig name instance
+              // {
+                ExecStart = "${packages.plan-web}/bin/plan-uwsgi";
+                RuntimeDirectory = "plan-${name}";
+                RuntimeDirectoryMode = "0755";
+                SupplementaryGroups = [instance.socketGroup];
+                Restart = "on-failure";
+                RestartSec = 5;
+                TimeoutStopSec = 45;
+              };
+          };
+          "plan-${name}-migrate" =
+            commandUnit name instance
+            "Apply Plan database migrations for ${name}" "migrate --noinput";
+          "plan-${name}-check" =
+            commandUnit name instance
+            "Check Plan configuration and migrations for ${name}" "migrate --check";
+        }
+        // lib.optionalAttrs (instance.refreshCalendar != null) {
+          "plan-${name}-refresh" =
+            commandUnit name instance
+            "Refresh Plan materialized views for ${name}" "refresh_materialized_views";
+        })
+      instances);
 
     systemd.timers = lib.mapAttrs' (name: instance:
       lib.nameValuePair "plan-${name}-refresh" {
